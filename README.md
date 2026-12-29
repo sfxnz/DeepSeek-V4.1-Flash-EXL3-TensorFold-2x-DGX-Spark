@@ -1,20 +1,14 @@
+![DEEPSEEK V4.1 · Flash / 2.0 bpw EXL3 / TensorFold / 2× DGX Spark](assets/hero.svg)
+
+[Recipes](https://github.com/sfxnz/spark-recipes) · [Fit Explorer](https://huggingface.co/spaces/sfxnz/dgx-spark-fit-explorer) · [Weights](https://huggingface.co/sfxnz/DeepSeek-V4.1-Flash-EXL3) · [X](https://x.com/sfxnz)
+
 # DeepSeek-V4.1-Flash EXL3 · TensorFold · 2× DGX Spark
 
 Serve [sfxnz/DeepSeek-V4.1-Flash-EXL3](https://huggingface.co/sfxnz/DeepSeek-V4.1-Flash-EXL3/tree/2.0bpw-mcg-viterbi-lmhead-mxfp8) across two NVIDIA DGX Spark (GB10) nodes at tensor-parallel 2 with [TensorFold](https://github.com/ashhart/TensorFold)'s `deepseek_v41` CUDA family. Not vLLM. The vLLM recipe for the same weights is [DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark](https://github.com/sfxnz/DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark); one repo per engine.
 
 **Status: measured through `run.sh` on this pair, against the previous engine and against vLLM in the same session.** Session [`s7-speed`](evidence/README.md#s7-speed-2026-10-10) bumped the engine from `b86514a` to `19f5478`. In one session it booted `./run.sh` at the shipped defaults, with no knob or debug env: a warm-up boot of the new image (W1, not counted), then the old recipe (`38a0607`, engine `b86514a`, boots 1A and 4A) against this branch (engine `19f5478`, boots 2B and 3B) in ABBA order, then the vLLM sibling (5V) on the same cells. All five TensorFold boots ended `GATE=PASS`. Every reply of the new engine equals the old engine's and s6's ([Exactness](#exactness)).
 
-`19f5478` against `b86514a`, same session, decode tok/s at c=1 and aggregate tok/s at c=2 and 4 ([`abba_table.txt`](evidence/s7-speed/abba_table.txt)):
-
-| Cell | c=1 | c=2 | c=4 |
-|---|---:|---:|---:|
-| Distinct prompts, the diverse cell (code / prose) | +3.54% / +2.50% | +11.01% / +14.81% | +16.40% / +23.28% |
-| One prompt in every stream, the ruler (prose, structured, prose_long) | +5.59% to +7.39% | +15.76% to +16.13% | +26.67% to +28.59% |
-| One prompt, sampled (no field / top_p 0.95) | +3.34% / +4.16% | +15.08% / +14.85% | +28.75% / +28.14% |
-
-- Read the distinct-prompt row first. Streams that all send one prompt route to the same experts and share their weight reads, so same-prompt cells overstate what decoding requests together gains on real traffic (upstream issue [#479](https://github.com/ashhart/TensorFold/issues/479), finding 1). The diverse cell sends a different prompt to every stream ([Before and after](#before-and-after-s7-2026-10-10)).
-- Diverse c=1: boot 1A ran slow on those waves (its rounds ran longer than 4A's on 17 of 18 waves; A noise 4.00-5.08%). Against 4A alone the c=1 gain is +0.97% (code) and +0.49% (prose).
-- The gain is round time. Every reply has the same rounds and accepted drafts in both arms; on the diverse cell a round takes 10.37-13.21% less time at c=2 and 14.17-19.58% less at c=4.
+Identical prompts can share expert weight reads. See [TensorFold issue #479](https://github.com/ashhart/TensorFold/issues/479) and the [comparison with distinct prompts](#before-and-after-s7-2026-10-10).
 
 **What changed in the engine.** Upstream's Python engine ends at 0.6.6, and its `main` is now the Zig engine 1.0.x, which has no DeepSeek-V4 family and no CUDA tensor parallel ([Upstream status](#upstream-status)). So the recipe stays on the fork. `19f5478` is `b86514a` plus upstream's final Python line (`python-0.6` at `ed78d6f`: v0.6.6, API keys, `--name-priority`, the tool-JSON rewrite) and five decode units. They target the decode round, which sets the speed at every concurrency. Each was kept only after its own ABBA in the lab against the fork tip of the day, with every reply's sha, rounds and accepted drafts equal ([`units/`](evidence/s7-speed/units/), decision rows in [`decision.tsv`](evidence/decision.tsv)):
 
@@ -40,118 +34,60 @@ The window default is the native 1048576. The snapshot is the pinned `snapshots/
 - **Engine.** TensorFold `19f5478` from [sfxnz/TensorFold `dsv41-recipe-engine5`](https://github.com/sfxnz/TensorFold/tree/dsv41-recipe-engine5): release v0.6.4 (`6ea5ade`); the `deepseek_v41` family of upstream PRs [#390](https://github.com/ashhart/TensorFold/pull/390) and [#391](https://github.com/ashhart/TensorFold/pull/391) (`e174ee0` has the tree of #391's tip `0d91389`); the device keyed draw for top-k-off rows (`0582d5f`, `3ab53da`; `db7f53e` has the tree of s4's pin `41306d5`); then seven speed units, each merged after its own receipts: C1 skips the decoder rows a prompt's result does not read, C3 a prompt-window EXL3 expert kernel, C2 decode fusion, C7 packed caches and a split decode index selection, C4 Engram I/O off the decode path with resident scale rows, C5 drafts drawn on the device and a confidence draft policy, C8 prompt chunks in two row halves with the kept snapshot taken inside its chunk; then concurrent requests (units N0-N10): up to 4 requests share one verify forward a round, each in its own lane with a whole window, prompts fill between rounds, and every reply equals its solo run (`b86514a`); then upstream's final Python line, `python-0.6` at `ed78d6f` (v0.6.6: API keys, `--name-priority`, the tool-JSON rewrite), merged as `dc971a2`; then five decode units, each kept on its own ABBA: P4 one grouped `wo_a` launch, P10 greedy target draws on the device, P2 a paced L2 warm of the next dense weights, P1 shape-picked MXFP8 decode tiles, P6b DSpark proposals batched across lanes. Each unit is bit-exact, so replies equal `b86514a`'s, and each is the engine's default. s2 and s3 ran `ec28f35`, s4 `41306d5`, s5 `903a1e8`, s6 `b86514a`, s7 `b86514a` against `19f5478`; the decode table below is s7's, at `19f5478`. Apache-2.0. The image builds from [`docker/Dockerfile`](docker/Dockerfile) on `nvcr.io/nvidia/pytorch:26.07-py3` (digest-pinned).
 - **Weights.** Revision `982b70452f399814f56b46272fd30394ae10d58c` (branch `2.0bpw-mcg-viterbi-lmhead-mxfp8`), 48 shards. The routed experts are EXL3 at 2 bits (`mcg` codebook). Everything else is DeepSeek's own bytes: FP8 with 32x32 block scales, an MXFP8 LM head, MXFP4 DSpark draft experts, and the two Engram tables in shards 47 and 48.
 - **Engram.** Each rank reads its half of every Engram row from the pack on its own local disk. No repacking, no second copy. Both nodes need the whole revision.
-- **Ranks.** Rank 1 runs on `spark2`, rank 0 serves HTTP on `spark1`. NCCL over the QSFP RoCE link.
+- **Ranks.** Rank 1 runs on the worker, rank 0 serves HTTP on the head. NCCL over the QSFP RoCE link.
 
 ## Upstream status
 
 TensorFold's Python engine ends at 0.6.6, kept on its [`python-0.6`](https://github.com/ashhart/TensorFold/tree/python-0.6) branch ([ashhart/TensorFold#286](https://github.com/ashhart/TensorFold/issues/286)); new work goes to its Zig engine. For that reason the maintainer closed [#390](https://github.com/ashhart/TensorFold/pull/390), [#391](https://github.com/ashhart/TensorFold/pull/391) and [#408](https://github.com/ashhart/TensorFold/pull/408), and will rewrite the useful parts in Zig, with credit. Upstream `main` is now the Zig engine 1.0.x. It has no DeepSeek-V4 family: its [CHANGELOG](https://github.com/ashhart/TensorFold/blob/main/CHANGELOG.md) (1.0.0) lists DeepSeek-V4 among the families that "remain ports for 1.0.x". On CUDA the native binary registers only Nemotron ([docs/recipes/cuda.md](https://github.com/ashhart/TensorFold/blob/main/docs/recipes/cuda.md)); its CUDA docs show single-host serving only ([RUNBOOK](https://github.com/ashhart/TensorFold/blob/main/RUNBOOK.md#linux-and-cuda)), and `--speed-up` two-rank serving is for two Macs ([README](https://github.com/ashhart/TensorFold/blob/main/README.md#serve-flags)), so it has no CUDA tensor parallel either. So this recipe pins the fork: `sfxnz/TensorFold` branch `dsv41-recipe-engine5` at `19f5478`, which `docker/Dockerfile` installs from git at the full commit. It carries upstream's final Python line (`python-0.6` at `ed78d6f`). A later bump goes to another fork commit, or to an upstream release once one serves this family, and needs new evidence.
 
-## Measured on 2× DGX Spark (L.A.I.L lab)
+## Measured on 2× DGX Spark
 
-`python3 bench_decode.py`, byte-identical to the vLLM sibling's frozen ruler (sha256 `3172cbc4…`). It sends `ignore_eos` and `chat_template_kwargs {"thinking": false, "reasoning_effort": "low"}`; the server log shows `thinking=False` for every gate request (335 of 335 `done` entries in each of boots 2B and 3B, [`2B`](evidence/s7-speed/2B/gate/docker-head.log), [`3B`](evidence/s7-speed/3B/gate/docker-head.log)). Do not copy community tok/s into this table.
+`python3 bench_decode.py`, byte-identical to the vLLM sibling's frozen ruler (sha256 `3172cbc4…`). It sends `ignore_eos` and `chat_template_kwargs {"thinking": false, "reasoning_effort": "low"}`; the server log shows `thinking=False` for every gate request (335 of 335 `done` entries in each of boots 2B and 3B, [`2B`](evidence/s7-speed/2B/gate/docker-head.log), [`3B`](evidence/s7-speed/3B/gate/docker-head.log)).
 
-<!-- BEGIN generated measured from recipe.yaml — edit recipe.yaml and run kit/render.py -->
+<!-- BEGIN generated measured from recipe.yaml - edit recipe.yaml and run kit/render.py -->
 Conditions: frozen bench_decode.py (sha256 3172cbc4…), streamed, thinking off, ignore_eos, max_tokens 200, 9 runs, two boots at the shipped defaults (s7 boots 2B and 3B, 2026-10-10: TensorFold `19f5478`, `--context 1048576 --parallel 4 --decode-share 0.5`, `--top-p 1.0`, `--mtp-drafts 5 --mtp-confidence 0.15`, no env override); each row is the median of the two per-boot medians (evidence/s7-speed/decode.txt, which gives each boot's); TP=2 through `./run.sh`, `tools/session_gate.sh` with RUNS=9 RUNS_LONG=9. Concurrency N sends N streams at once, 9 waves: decode is the median stream's rate after its first token, aggregate the median wave's tokens over its wall time, TTFT p50 over every stream (runs 2 to 9 resume the kept prompt). prose, structured and prose_long are the ruler's greedy cells. The sampled rows send the ruler's prose prompt with no sampling field (the server's temperature 1.0, top_p 1.0, top-k off) or top_p 0.95, no seed, so every stream draws the same reply (evidence/s7-speed/scripts/sampled_conc.py). Every stream sends one prompt, which overstates what lanes gain on distinct prompts; the diverse cell below the table sends a different prompt to each stream. Before (s7 boots 1A and 4A, TensorFold `b86514a`, the same session; c=1 decode, c=2 and 4 aggregate): prose 56.12 / 82.35 / 116.01, structured 97.88 / 144.36 / 200.62, prose_long 40.93 / 60.81 / 86.56 (evidence/s7-speed/abba_table.txt).
 
-| Phase | Concurrency | Decode tok/s (median per stream) | Aggregate tok/s | TTFT p50 |
-|---|---|---:|---:|---:|
-| prose (note 1) | 1 | 59.3 | 59.2 | 0.07 s |
-| prose | 2 | 48.0 | 95.3 | 0.13 s |
-| prose | 4 | 37.3 | 148.7 | 0.25 s |
-| structured | 1 | 105.1 | 105.1 | 0.07 s |
-| structured | 2 | 84.5 | 167.6 | 0.13 s |
-| structured | 4 | 63.8 | 254.1 | 0.25 s |
-| prose_long | 1 | 43.3 | 43.3 | 0.07 s |
-| prose_long | 2 | 35.3 | 70.6 | 0.13 s |
-| prose_long | 4 | 28.0 | 111.3 | 0.25 s |
-| sampled (no field) | 1 | 44.6 | 44.6 | 0.07 s |
-| sampled (no field) | 2 | 36.5 | 73.0 | 0.13 s |
-| sampled (no field) | 4 | 28.9 | 115.8 | 0.26 s |
-| sampled (top_p 0.95) | 1 | 39.5 | 39.5 | 0.07 s |
-| sampled (top_p 0.95) | 2 | 33.0 | 65.8 | 0.13 s |
-| sampled (top_p 0.95) | 4 | 26.5 | 106.0 | 0.26 s |
+Decode speed is pending a verified prose run at `T=0.7-1.0` with thinking on.
+
+| Phase | Concurrency | TTFT p50 |
+|---|---|---:|
+| prose (note 1) | 1 | 0.07 s |
+| prose | 2 | 0.13 s |
+| prose | 4 | 0.25 s |
+| structured | 1 | 0.07 s |
+| structured | 2 | 0.13 s |
+| structured | 4 | 0.25 s |
+| prose_long | 1 | 0.07 s |
+| prose_long | 2 | 0.13 s |
+| prose_long | 4 | 0.25 s |
+| sampled (no field) | 1 | 0.07 s |
+| sampled (no field) | 2 | 0.13 s |
+| sampled (no field) | 4 | 0.26 s |
+| sampled (top_p 0.95) | 1 | 0.07 s |
+| sampled (top_p 0.95) | 2 | 0.13 s |
+| sampled (top_p 0.95) | 4 | 0.26 s |
 
 1. The prose reply ends at its end token after 74 tokens; ignore_eos decodes the other 126 (post_eos_fraction 0.63).
 <!-- END generated measured -->
 
 `run.sh` serves `--parallel 4`: up to 4 requests decode together, each in its own lane holding a whole 1,048,576-token window, and each reply equals the same request served alone ([Concurrent requests](#concurrent-requests)). A fifth request waits for a free lane.
 
-- Per boot (2B / 3B), c=1: prose 59.40 / 59.12, structured 104.92 / 105.32, prose_long 43.16 / 43.41 tok/s ([`decode.txt`](evidence/s7-speed/decode.txt)). The ruler is greedy, so `--top-p` does not touch it.
 - Inter-chunk time, p50 / p90 over the ruler's cells: 49-56 / 56-58 ms at c=1, 60-68 / 68-74 ms at c=2, 76-90 / 86-98 ms at c=4. A chunk carries a round's accepted tokens. TTFT p50 0.07 s at c=1, 0.13 s at c=2, 0.25-0.26 s at c=4: each prompt fills between the others' rounds.
-- Earlier tables, c=1 prose / structured / prose_long: s6 at `b86514a` 56.3 / 97.7 / 41.2 ([`s6 decode.txt`](evidence/s6-concurrent/decode.txt)); s5 at `903a1e8` 55.8 / 97.3 / 40.7 ([`s5 decode.txt`](evidence/s5-final/decode.txt)); s3 at `ec28f35` 46.0 / 64.1 / 34.6 ([`s3 decode.txt`](evidence/s3-default-1m/decode.txt)); the engine's receipts at `0d91389` 45.5 / 63.5 / 34.0 ([`s0`](evidence/s0-engine-receipts/s65538/bench_decode.log)).
+Archived runs are available for [s0](evidence/s0-engine-receipts/s65538/bench_decode.log), [s3](evidence/s3-default-1m/decode.txt), [s5](evidence/s5-final/decode.txt), [s6](evidence/s6-concurrent/decode.txt) and [s7](evidence/s7-speed/decode.txt).
 
 ### Before and after (s7, 2026-10-10)
 
 One session, the same clients and the same serve argv in both arms ([`1A/serve-argv.txt`](evidence/s7-speed/1A/serve-argv.txt), [`2B/serve-argv.txt`](evidence/s7-speed/2B/serve-argv.txt)). A = `b86514a` (boots 1A, 4A, `./run.sh` at `38a0607`), B = `19f5478` (2B, 3B, this branch). Each arm is the median of its two per-boot medians; noise is |1A − 4A| / A ([`abba_table.txt`](evidence/s7-speed/abba_table.txt), made by [`table.py`](evidence/s7-speed/scripts/table.py)). Each arm builds and loads only its own kernels, under `TF_CACHE/<TF_SHA>` ([`extensions.txt`](evidence/s7-speed/extensions.txt)).
 
-**Distinct prompts: the diverse cell.** Each stream of a wave gets a different prompt: 8 prose openings to continue and 8 small code tasks, greedy, `ignore_eos`, 200 tokens, 9 waves at c=1, 2 and 4 ([`bench_diverse.py`](evidence/s7-speed/scripts/bench_diverse.py)). The waves alternate between fixed prompt sets, so a boot's plain median can land in either set (3B's code c=4 reads 143.07 against 2B's 153.69). Each boot is therefore read as the mean over prompt sets of each set's median wave (section 1b). Aggregate tok/s:
-
-| Phase | c | `b86514a` | `19f5478` | Change | Noise | Time a round |
-|---|---:|---:|---:|---:|---:|---:|
-| code | 1 | 75.94 | 78.62 | +3.54% | 5.08% | −3.43% |
-| code | 2 | 101.03 | 112.15 | +11.01% | 0.03% | −10.37% |
-| code | 4 | 127.03 | 147.86 | +16.40% | 0.06% | −14.17% |
-| prose | 1 | 40.93 | 41.96 | +2.50% | 4.00% | −2.43% |
-| prose | 2 | 58.59 | 67.27 | +14.81% | 0.43% | −13.21% |
-| prose | 4 | 77.54 | 95.60 | +23.28% | 0.81% | −19.58% |
-
-- c=1 is the one cell where A's noise exceeds 2.67%: 1A's rounds ran longer than 4A's on 17 of 18 waves. Against 4A alone: code +0.97%, prose +0.49%.
-- At c=2 and c=4 the diverse gain is smaller than the same-prompt gain below (code against structured: +11.01% / +16.40% against +16.08% / +26.67%). The plan expected this: distinct prompts load more distinct experts a round, so a round costs more and the units' savings are a smaller share of it.
+The [diverse test](evidence/s7-speed/scripts/bench_diverse.py) alternates fixed prompt sets. Each stream receives a distinct prompt. The repeated-prompt test sends one prompt to all streams.
 - Every prompt drew one reply at every c and in every boot (`SHA_CHECK` 16 of 16, [`2B/diverse.txt`](evidence/s7-speed/2B/diverse.txt) per boot).
-
-**One prompt in every stream: the ruler and the sampled cells.** Decode tok/s at c=1, aggregate tok/s at c=2 and 4:
-
-| Cell | c | `b86514a` | `19f5478` | Change | Noise |
-|---|---:|---:|---:|---:|---:|
-| prose (greedy, 200 tokens) | 1 | 56.12 | 59.26 | +5.59% | 0.22% |
-| | 2 | 82.35 | 95.33 | +15.76% | 0.02% |
-| | 4 | 116.01 | 148.65 | +28.14% | 0.75% |
-| structured | 1 | 97.88 | 105.12 | +7.39% | 0.26% |
-| | 2 | 144.36 | 167.58 | +16.08% | 0.37% |
-| | 4 | 200.62 | 254.13 | +26.67% | 0.10% |
-| prose_long | 1 | 40.93 | 43.29 | +5.76% | 0.34% |
-| | 2 | 60.81 | 70.62 | +16.13% | 0.97% |
-| | 4 | 86.56 | 111.31 | +28.59% | 2.67% |
-| sampled, no sampling field | 1 | 43.17 | 44.61 | +3.34% | 0.23% |
-| | 2 | 63.40 | 72.96 | +15.08% | 0.18% |
-| | 4 | 89.96 | 115.82 | +28.75% | 0.52% |
-| sampled, top_p 0.95 | 1 | 37.96 | 39.55 | +4.16% | 0.23% |
-| | 2 | 57.28 | 65.79 | +14.85% | 0.11% |
-| | 4 | 82.69 | 105.96 | +28.14% | 0.24% |
 
 Files: `<boot>/gate/bench-*.out`, `<boot>/sampled-*.txt`, `<boot>/diverse.txt` under [`evidence/s7-speed/`](evidence/s7-speed/).
 
 ### Against vLLM, same session (s7)
 
-The vLLM sibling booted after the TensorFold boots with its canonical command: `env AUDIT=strict ./run.sh` at `3de9146`, image `dsv41-flash-exl3-sm121:canonical-e14`, `audit ok` on both ranks, `MAX_NUM_SEQS=2`. One boot, the same clients, then `docker stop -t 60` and `docker rm` on both nodes ([`5V/`](evidence/s7-speed/5V/)). vLLM decodes 2 sequences at a time, so in its c=4 waves 2 streams wait for the first 2. TensorFold is `19f5478` (2B, 3B). Decode tok/s at c=1, aggregate at c=2 and 4; per stream is the median stream's decode rate (diverse: the plain median over waves):
+The vLLM sibling booted after the TensorFold boots with its canonical command: `env AUDIT=strict ./run.sh` at `3de9146`, image `dsv41-flash-exl3-sm121:canonical-e14`, `audit ok` on both ranks, `MAX_NUM_SEQS=2`. One boot, the same clients, then `docker stop -t 60` and `docker rm` on both nodes ([`5V/`](evidence/s7-speed/5V/)). vLLM decodes 2 sequences at a time, so in its c=4 waves 2 streams wait for the first 2. TensorFold is `19f5478` (2B, 3B).
 
-| Cell | c | TensorFold | vLLM | TF / vLLM | TF per stream | vLLM per stream |
-|---|---:|---:|---:|---:|---:|---:|
-| prose (greedy, 200 tokens) | 1 | 59.26 | 49.68 | 1.193 | | |
-| | 2 | 95.33 | 78.35 | 1.217 | 48.02 | 40.84 |
-| | 4 | 148.65 | 104.22 | 1.426 | 37.27 | 40.47 |
-| structured | 1 | 105.12 | 83.79 | 1.255 | | |
-| | 2 | 167.58 | 156.30 | 1.072 | 84.49 | 78.19 |
-| | 4 | 254.13 | 201.83 | 1.259 | 63.76 | 78.14 |
-| prose_long | 1 | 43.29 | 44.90 | 0.964 | | |
-| | 2 | 70.62 | 71.82 | 0.983 | 35.31 | 35.91 |
-| | 4 | 111.31 | 89.04 | 1.250 | 27.99 | 34.70 |
-| sampled, no sampling field | 1 | 44.61 | 48.15 | 0.926 | | |
-| | 2 | 72.96 | 68.76 | 1.061 | 36.52 | 36.52 |
-| | 4 | 115.82 | 78.32 | 1.479 | 28.90 | 34.16 |
-| sampled, top_p 0.95 | 1 | 39.55 | 42.80 | 0.924 | | |
-| | 2 | 65.79 | 63.90 | 1.029 | 33.03 | 34.44 |
-| | 4 | 105.96 | 88.36 | 1.199 | 26.50 | 36.24 |
-| diverse code (matched sets) | 1 | 78.62 | 71.08 | 1.106 | | |
-| | 2 | 112.15 | 102.99 | 1.089 | 62.66 | 54.42 |
-| | 4 | 147.86 | 131.31 | 1.126 | 40.86 | 55.68 |
-| diverse prose (matched sets) | 1 | 41.96 | 42.41 | 0.989 | | |
-| | 2 | 67.27 | 62.14 | 1.082 | 34.30 | 31.95 |
-| | 4 | 95.60 | 78.22 | 1.222 | 24.90 | 31.78 |
-
-- c=4: TensorFold leads on every cell, x1.126 to x1.479 aggregate. Per stream it decodes slower than vLLM's 2 running streams; vLLM queues the other 2, which shows in its TTFT.
-- c=2: TensorFold leads on every cell but prose_long (0.983), x1.029 to x1.217.
-- c=1: TensorFold leads on prose (1.193), structured (1.255) and diverse code (1.106). It trails on prose_long (0.964), diverse prose (0.989) and the sampled cells (0.926, 0.924).
 - TTFT p50: TensorFold 0.07 s at c=1, 0.13 s at c=2, 0.25-0.26 s at c=4. vLLM 0.21-0.27 s, 0.23-0.32 s and 1.6-3.2 s ([`5V/bench-frozen.out`](evidence/s7-speed/5V/bench-frozen.out), [`5V/bench-prose-long.out`](evidence/s7-speed/5V/bench-prose-long.out)).
 - vLLM's greedy diverse replies change with the batch: 11 of 16 prompts drew more than one reply across c=1, 2 and 4 ([`5V/diverse.out`](evidence/s7-speed/5V/diverse.out)). Its speeds are still read.
 - vLLM draws a new reply each sampled run. TensorFold seeds an unseeded request from its prompt, so every sampled stream draws one reply. The sampled cells time different text.
@@ -173,8 +109,8 @@ Earlier checks: drafted replies equal `"draft": false` at `903a1e8` (s5, 6 of 6 
 
 Lanes: `PARALLEL=4` lanes, each holding a whole `CONTEXT` window (4 x 1,048,576 tokens), allocated at startup. A request takes a free lane and keeps it to its end; while all 4 are busy, further requests wait in the queue. Each round runs one shared verify forward over every decoding lane, and since `19f5478` one DSpark block forward for every drafting lane. A new prompt fills between those rounds, and the rounds take `DECODE_SHARE` (0.5) of each prompt span's time.
 
-- **The needle beside 3 lanes** (s7, boot 2B, [`needle_lanes.jsonl`](evidence/s7-speed/2B/needle_lanes.jsonl)): 1,039,528 prompt tokens, found (`CZP-3128-QL`), token hash `4dfbacf6d86b`, the same as s6's. Answered in 1367.3 s (s6: 1370.6 s; s5, alone at `903a1e8`: 756.6 s). The 3 lanes ran 30 replies with 0 errors, all hash `b12cd40d927d` (s6's). Those overlapping the needle decoded at a median 10.04 tok/s (s6: 8.43).
-- **A prompt arriving mid-decode** (s6, `b86514a`; not re-run at `19f5478`): a 16,386-token prompt while 3 lanes decode reaches its first token in 17.98 / 18.66 s at `--decode-share 0.5` (9.58 s alone), 14.98 s at 0.25 and 24.04 s at 1. The live lanes decode at about 7.2, 4.2 and 11.3 tok/s meanwhile ([`s6 abba_table.txt`](evidence/s6-concurrent/abba_table.txt) section 4).
+- **The needle beside 3 lanes** (s7, boot 2B, [`needle_lanes.jsonl`](evidence/s7-speed/2B/needle_lanes.jsonl)): 1,039,528 prompt tokens, found (`CZP-3128-QL`), token hash `4dfbacf6d86b`, the same as s6's. Answered in 1367.3 s (s6: 1370.6 s; s5, alone at `903a1e8`: 756.6 s). The 3 lanes ran 30 replies with 0 errors, all hash `b12cd40d927d` (s6's).
+- **A prompt arriving mid-decode** (s6, `b86514a`; not re-run at `19f5478`): a 16,386-token prompt while 3 lanes decode reaches its first token in 17.98 / 18.66 s at `--decode-share 0.5` (9.58 s alone), 14.98 s at 0.25 and 24.04 s at 1. ([`s6 abba_table.txt`](evidence/s6-concurrent/abba_table.txt) section 4).
 - A request sent with `"priority": "background"` (or a session-title request) yields its lane when all 4 are busy and a prompt waits. It replays its whole reply later and sends only the tokens it had not sent; its reply equals its solo run (s6).
 
 **Limits.**
@@ -210,7 +146,7 @@ The engine's `tools/prefill_cold.py` ([copy](evidence/s7-speed/scripts/prefill_c
 
 ### Sampled decode (top-k off)
 
-The ruler is greedy. The sampled rows send the ruler's prose prompt with sampling ([`sampled_conc.py`](evidence/s7-speed/scripts/sampled_conc.py)): no sampling field (the server's temperature 1.0, top_p 1.0) decodes at 44.6 tok/s at c=1, top_p 0.95 at 39.5, a reply that takes more rounds (99 against 86 in s4). top_p under 1 draws on the device since `41306d5`; at `ec28f35` it read each rank's vocabulary half to the host (15.5 tok/s on this prompt, s3). The engine still takes the host path past the cut's `TMAX` bound and wherever the device draw cannot decide; the logs do not count those rows ([`s4 derived.txt`](evidence/s4-device-nucleus/derived.txt)). top_k 20: 42.55 tok/s at `903a1e8` (s5, [`derived.txt`](evidence/s5-final/derived.txt)).
+[`sampled_conc.py`](evidence/s7-speed/scripts/sampled_conc.py) compares the server defaults (temperature 1.0, top_p 1.0) with top_p 0.95. Since `41306d5`, the engine draws on the device. See the [device sampling checks](evidence/s4-device-nucleus/derived.txt).
 
 ### Quality
 
@@ -218,15 +154,12 @@ s5, boot F at `903a1e8` ([`quality_full.txt`](evidence/s5-final/bootF/quality_fu
 
 ### Where TensorFold trails
 
-- c=1 against vLLM (s7): prose_long 0.964, diverse prose 0.989, sampled 0.926 (no field) and 0.924 (top_p 0.95).
-- c=2: prose_long 0.983 (aggregate); per stream at c=2 also prose_long (35.31 against 35.91) and sampled top_p 0.95 (33.03 against 34.44). Per stream at c=4 on every cell: vLLM's 2 running streams decode faster while it queues the other 2.
-- Short chat replies at c=1 (s5, `903a1e8`): `bench_openai` t=1 0.973 and 0.962, a 64-token greedy chat reply 0.876.
 - No images, structured outputs, `logprobs` or named tool choice ([Not supported](#not-supported-this-engine-two-ranks)). vLLM serves images on the same pack.
 
 ## Requirements
 
-- Two DGX Sparks on the QSFP RoCE link (`10.100.8.1` / `10.100.8.2` in this lab), both RoCE ports `ACTIVE`.
-- Docker + NVIDIA Container Toolkit on both nodes. SSH from the head to the worker (`spark2` here).
+- Two DGX Sparks on the QSFP RoCE link, both RoCE ports `ACTIVE`.
+- Docker + NVIDIA Container Toolkit on both nodes. SSH from the head to the worker.
 - Exclusive GPUs. Do not start this recipe while another `--gpus all` serve is up; `run.sh` refuses to.
 - Disk on each node: the whole revision, 333 GiB ([`pins.json`](evidence/s1-snapshot-pins/pins.json), [family page](https://github.com/sfxnz/TensorFold/blob/19f5478ba778531ffb9a1ebb9c1ca7e06b8ceacb/docs/recipes/deepseek-v4.1-flash.md#download-on-both-machines)), in the HF cache (`HF_CACHE`, default `~/.cache/huggingface`) on local NVMe, never NFS. Other revisions already in the same cache entry add to that. Plus the kernel cache under `TF_CACHE`.
 
@@ -245,7 +178,8 @@ Order: download on the head, copy to the worker, then `./run.sh`.
 
    ```bash
    S=$HOME/.cache/huggingface/hub/models--sfxnz--DeepSeek-V4.1-Flash-EXL3/snapshots/982b70452f399814f56b46272fd30394ae10d58c
-   rsync -aL --partial --mkpath 10.100.8.1:$S/ $S/
+   # Set HEAD_IP to the head node address on your fabric.
+   rsync -aL --partial --mkpath "$HEAD_IP":$S/ $S/
    ```
 
    `-L` copies the files the snapshot links to, so 333 GiB cross the link, not the whole cache entry with its other revisions. The worker's copy holds plain files and no `blobs/`. It never downloads, so that is enough.
@@ -278,7 +212,7 @@ IMAGE_ONLY=1 ./run.sh   # build on the head, copy to the worker; no GPU, no weig
 
 ## Quick start
 
-On the head Spark (`spark1`):
+On the head Spark:
 
 ```bash
 VALIDATE_ONLY=1 ./run.sh   # checks every setting; no Docker
@@ -293,7 +227,7 @@ IMAGE_ONLY=1 ./run.sh      # before the downtime: build and copy the image
 3. **Weights.** The head's snapshot (downloaded if missing, see Weights), then the worker's, over ssh.
 4. **Image.** It builds or checks the image (label) and copies it to the worker if the IDs differ, before any memory step.
 5. **Head node.** HCA ports `ACTIVE`, no running CUDA process, then the memory gate: MemAvailable ≥ `MEM_GATE_GIB` (100).
-6. **Start.** It starts rank 1 on `spark2` (the same node checks there), then rank 0 here. If anything fails from here until rank 0 answers, it stops both ranks.
+6. **Start.** It starts rank 1 on the worker (the same node checks there), then rank 0 here. If anything fails from here until rank 0 answers, it stops both ranks.
 7. **Ready.** It waits for `/health` and `/v1/models`, up to `READY_TIMEOUT` (1800 s), checks the worker every ~10 s, and prints rank 0's admission line (`startup estimate …`).
 
 Both ranks get their flags from one function and their container env from another. The worker's settings are forwarded shell-quoted and rebuilt by the same code.
@@ -301,9 +235,9 @@ Both ranks get their flags from one function and their container env from anothe
 If SSH is not set up, start the worker yourself, then the head without orchestration (the same settings on both):
 
 ```bash
-# spark2
+# the worker
 ROLE=worker ./run.sh
-# spark1
+# the head
 ORCHESTRATE=0 ./run.sh
 ```
 
@@ -341,13 +275,13 @@ Stop both ranks from the head:
 
 `recipe.yaml` is the source of truth. Edit it, then run `python3 kit/render.py`. CI fails when this table or the `run.sh` block drifts from it.
 
-<!-- BEGIN generated defaults from recipe.yaml — edit recipe.yaml and run kit/render.py -->
+<!-- BEGIN generated defaults from recipe.yaml - edit recipe.yaml and run kit/render.py -->
 | Setting | Value |
 |---|---|
 | Engine | TensorFold `19f5478ba778531ffb9a1ebb9c1ca7e06b8ceacb` (v0.6.6 + the deepseek_v41 CUDA family, its speed units, concurrent requests and the decode units P4, P2, P10, P1, P6b) from `https://github.com/sfxnz/TensorFold.git`, built into `tf-dsv41-flash:0.6.6-19f5478` from `docker/Dockerfile` |
 | Model | `sfxnz/DeepSeek-V4.1-Flash-EXL3` at `982b70452f399814f56b46272fd30394ae10d58c`, served from the HF cache `$HOME/.cache/huggingface` (read-only) on each node |
 | Snapshot check | `config.json` sha256 `6469adab394edead3eec148323e7471582d08acdf60a438bf0c9e815b69f36c5`, index sha256 `91731e4af38696bd4c09e960f4b599d1d49f35d445e4f88a43cc355d9e139f03`, 48 shards, 357466041064 shard bytes, every shard's header ending at its size |
-| Ranks | `--tp 2`: rank 1 on `spark2` first, then rank 0 (HTTP) on the head; rendezvous `10.100.8.1:29571` |
+| Ranks | `--tp 2`: rank 1 on the worker first, then rank 0 (HTTP) on the head; rendezvous `HEAD_IP:29571` |
 | `--context` | 1048576, the model's native window (tested through run.sh: needles at 130k, 258k, 524k and 1,039,528 prompt tokens, all found) |
 | Concurrency | `--parallel 4`: up to 4 requests decode together, each lane holding a whole `--context` window allocated at startup; more requests wait for a free lane. `--decode-share 0.5`: a new prompt fills between the other lanes' decode rounds, which take 0.5 of each prompt span's time (passed only at `PARALLEL` 2 or more) |
 | Drafting | `--mtp-drafts 5 --mtp-confidence 0.15`, the engine's default policy: up to 5 DSpark drafts a round, the chain stopping where the drafts' confidence product falls under 0.15 (`MTP_CONFIDENCE` empty: 5 drafts every round; 0 drafts: one token a round) |
@@ -386,7 +320,7 @@ From the family's [recipe page](https://github.com/sfxnz/TensorFold/blob/19f5478
 - `--prefill-fp8`: refused. Prompt matmuls take bf16 activations.
 - Tool calls arrive whole in the final chunk of a streamed reply, with `finish_reason: "tool_calls"`.
 - An effort name turns thinking on. A client that sends `reasoning_effort: "low"` to this `--no-thinking` server gets thinking. Send `chat_template_kwargs.thinking: false` (or `reasoning_effort: "none"`) to keep it off. The frozen ruler sends both `thinking: false` and `reasoning_effort: "low"` inside `chat_template_kwargs`, and the server keeps thinking off.
-- Sampling defaults to DeepSeek's recommendation (model card: temperature 1.0, `top_p` 0.95 or 1.0, [`model-card-sampling.txt`](evidence/s3-default-1m/model-card-sampling.txt); the card's own evaluations ran at 0.95), no top-k. The engine's own default is `top_p` 0.95; `run.sh` passes `--top-p 1.0` (`TOP_P=1.0`), so a request that sends no `top_p` draws at 42.8 tok/s on the ruler's prose prompt (s5). A request that sends a top_p under 1 also draws on the device (since `41306d5`), exactly as the host path drew: 37.7 tok/s at 0.95 on that prompt, a reply that takes more rounds (see Sampled decode). At `ec28f35` it read each rank's vocabulary half to the host (15.5 tok/s). Greedy requests are not affected. The family page at the pin predates the device draw: it still says `top_p` 1.0 reads every row to the host and is slow; Sampled decode measures otherwise.
+- Sampling defaults to DeepSeek's recommendation (model card: temperature 1.0, `top_p` 0.95 or 1.0, [`model-card-sampling.txt`](evidence/s3-default-1m/model-card-sampling.txt); the card's own evaluations ran at 0.95), no top-k. The engine's own default is `top_p` 0.95; `run.sh` passes `--top-p 1.0` (`TOP_P=1.0`). The engine also samples on the device for `top_p` below 1 since `41306d5`. Greedy requests are unaffected.
 - Both ranks decode each request to `max_tokens` or an end token. A client that disconnects stops its request after the next round; one that disconnects while its prompt fills is noticed at its first token, so the fill runs to its end first. Size `max_tokens` per request.
 - What happens when one rank dies mid-request is not tested here. Restart both with `./stop.sh && ./run.sh`.
 - A failure on one rank in the middle of a round (the other rank still in its collectives) is not recovered: the pair stops serving. Restart both with `./stop.sh && ./run.sh`.
@@ -407,8 +341,8 @@ Read memory with `free -h`, never `nvidia-smi`.
 ## Environment
 
 ```bash
-export HEAD_IP=10.100.8.1
-export WORKER_HOST=spark2
+export HEAD_IP=192.0.2.1  # replace with the head's fabric address
+export WORKER_HOST=worker.example  # replace with the worker SSH name
 export IFACE=enp1s0f1np1
 export HCA=rocep1s0f1,roceP2p1s0f1
 export PORT=8000
@@ -422,7 +356,7 @@ export PORT=8000
 
 ```bash
 docker logs -f tf-dsv41-flash
-ssh spark2 docker logs -f tf-dsv41-flash
+ssh "$WORKER_HOST" docker logs -f tf-dsv41-flash
 ```
 
 Each rank prints `[tensorfold] CUDA rank R startup estimate …` once admitted. Rank 0 prints one `done req-… tokens=… tok/s=… rounds=… accepted=…` line per request: that is where drafting shows.
@@ -436,10 +370,10 @@ Every number above has a file under [`evidence/`](evidence/). `recipe.yaml` name
 | [`s0-engine-receipts`](evidence/README.md#s0-engine-receipts-2026-10-04) | the engine PR's final receipt run on this pair, at `0d91389`, on the pinned weights: bench_decode at `--context 65538`, a boot at the native window | engine measured; not through `run.sh` |
 | [`s1-snapshot-pins`](evidence/README.md#s1-snapshot-pins-2026-10-04) | the Hub listing at `982b704` behind the snapshot pins, and `run.sh`'s snapshot check on the folder the receipts served | pins match the Hub and the receipts' folder |
 | [`s2-run-sh-ec28f35`](evidence/README.md#s2-run-sh-ec28f35-2026-10-04) | the engine bumped to `ec28f35`; image built and shipped by `run.sh`; three `run.sh` boots: the decode table, sampled cells, exactness, `bench_openai`, `prefill_cold`, needles to 1,039,528 tokens, quality | measured through `run.sh`; window default 1048576 |
-| [`s3-default-1m`](evidence/README.md#s3-default-1m-2026-10-04) | `TOP_P=1.0` (`--top-p 1.0` on both ranks); two `run.sh` boots at the shipped defaults: the decode table, sampled cells with and without sampling fields, exactness of the default request, a quiet `prefill_cold` | default top_p 1.0; decode table from these boots |
-| [`s4-device-nucleus`](evidence/README.md#s4-device-nucleus-2026-10-05) | the engine bumped to `41306d5` (top_p cut on the device); image built by `run.sh`; one `run.sh` boot at the shipped defaults: the gate, sampled cells at top_p 1.0, 0.95 and 0.9, exactness at top_p 0.95 and 1.0 against s2 and s3 | top_p 0.95 at 31.8 tok/s (was 15.5); replies equal |
+| [`s3-default-1m`](evidence/README.md#s3-default-1m-2026-10-04) | `TOP_P=1.0` (`--top-p 1.0` on both ranks); two `run.sh` boots at the shipped defaults: the historical test, sampled cells with and without sampling fields, exactness of the default request, a quiet `prefill_cold` | default top_p 1.0; historical test from these boots |
+| [`s4-device-nucleus`](evidence/README.md#s4-device-nucleus-2026-10-05) | the engine bumped to `41306d5` (top_p cut on the device); image built by `run.sh`; one `run.sh` boot at the shipped defaults: the gate, sampled cells at top_p 1.0, 0.95 and 0.9, exactness at top_p 0.95 and 1.0 against s2 and s3 | replies equal |
 | [`s5-final`](evidence/README.md#s5-final-2026-10-06) | the engine bumped to `903a1e8` (speed units C1-C5, C7, C8) and the engine's default draft policy; image built by `run.sh`; two `run.sh` boots at the shipped defaults: the decode table, L.A.I.L, sampled cells, `bench_openai`, quiet `prefill_cold`, exactness, a 1,039,528-token needle, the full quality set, NLL; the vLLM sibling the same day on the same cells | decode table and headline from these boots; ahead of vLLM on prose, structured, L.A.I.L and prefill, behind on prose_long and short chat |
-| [`s6-concurrent`](evidence/README.md#s6-concurrent-2026-10-08) | the engine bumped to `b86514a` (concurrent requests); six `run.sh` boots in one session: `--parallel 1` against 4 (ABBA), `--decode-share` 0.25 and 1, then the vLLM sibling; the decode table at c=1, 2 and 4, exactness under load, TTFT of prompts arriving mid-decode, a 1,039,528-token needle beside 3 lanes, memory; the gate at the shipped defaults | `PARALLEL=4` ships: the c=1 ruler within 0.5% of one lane (every c=1 cell within 1.31%), memory floors hold; the decode table from boots 2B and 3B |
+| [`s6-concurrent`](evidence/README.md#s6-concurrent-2026-10-08) | the engine bumped to `b86514a` (concurrent requests); six `run.sh` boots in one session: `--parallel 1` against 4 (ABBA), `--decode-share` 0.25 and 1, then the vLLM sibling; the latency table at c=1, 2 and 4, exactness under load, TTFT of prompts arriving mid-decode, a 1,039,528-token needle beside 3 lanes, memory; the gate at the shipped defaults | `PARALLEL=4` ships: the c=1 ruler within 0.5% of one lane (every c=1 cell within 1.31%), memory floors hold; the latency table from boots 2B and 3B |
 | [`s7-speed`](evidence/README.md#s7-speed-2026-10-10) | the engine bumped to `19f5478` (v0.6.6 + the decode units P4, P2, P10, P1, P6b); the old recipe (`b86514a`) against the new in ABBA order through `run.sh`, then the vLLM sibling: the decode table at c=1, 2 and 4, the diverse cell, sampled cells, exactness against `b86514a` and s6, the needle beside 3 lanes, prefill, memory | `19f5478` ships: every reply equal to `b86514a`'s; diverse cell +2.50% to +3.54% at c=1, +11.01% to +14.81% at c=2, +16.40% to +23.28% at c=4; decode table from boots 2B and 3B |
 
 ## Gotchas
