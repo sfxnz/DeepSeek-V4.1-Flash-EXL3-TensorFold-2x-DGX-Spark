@@ -320,7 +320,7 @@ From the family's [recipe page](https://github.com/sfxnz/TensorFold/blob/19f5478
 - `--prefill-fp8`: refused. Prompt matmuls take bf16 activations.
 - Tool calls arrive whole in the final chunk of a streamed reply, with `finish_reason: "tool_calls"`.
 - An effort name turns thinking on. A client that sends `reasoning_effort: "low"` to this `--no-thinking` server gets thinking. Send `chat_template_kwargs.thinking: false` (or `reasoning_effort: "none"`) to keep it off. The frozen ruler sends both `thinking: false` and `reasoning_effort: "low"` inside `chat_template_kwargs`, and the server keeps thinking off.
-- Sampling defaults to DeepSeek's recommendation (model card: temperature 1.0, `top_p` 0.95 or 1.0, [`model-card-sampling.txt`](evidence/s3-default-1m/model-card-sampling.txt); the card's own evaluations ran at 0.95), no top-k. The engine's own default is `top_p` 0.95; `run.sh` passes `--top-p 1.0` (`TOP_P=1.0`). The engine also samples on the device for `top_p` below 1 since `41306d5`. Greedy requests are unaffected.
+- Sampling defaults to DeepSeek's recommendation (model card: temperature 1.0, `top_p` 0.95 or 1.0, [`model-card-sampling.txt`](evidence/s3-default-1m/model-card-sampling.txt); the card's own evaluations ran at 0.95), no top-k. The engine's own default is `top_p` 0.95; `run.sh` passes `--top-p 1.0` (`TOP_P=1.0`). The engine also samples on the device when `top_p < 1` since `41306d5`. Greedy requests are unaffected.
 - Both ranks decode each request to `max_tokens` or an end token. A client that disconnects stops its request after the next round; one that disconnects while its prompt fills is noticed at its first token, so the fill runs to its end first. Size `max_tokens` per request.
 - What happens when one rank dies mid-request is not tested here. Restart both with `./stop.sh && ./run.sh`.
 - A failure on one rank in the middle of a round (the other rank still in its collectives) is not recovered: the pair stops serving. Restart both with `./stop.sh && ./run.sh`.
@@ -341,8 +341,8 @@ Read memory with `free -h`, never `nvidia-smi`.
 ## Environment
 
 ```bash
-export HEAD_IP=192.0.2.1  # replace with the head's fabric address
-export WORKER_HOST=worker.example  # replace with the worker SSH name
+export HEAD_IP="192.0.2.1"  # replace with the head's fabric address
+export WORKER_HOST="worker.example"  # replace with the worker SSH name
 export IFACE=enp1s0f1np1
 export HCA=rocep1s0f1,roceP2p1s0f1
 export PORT=8000

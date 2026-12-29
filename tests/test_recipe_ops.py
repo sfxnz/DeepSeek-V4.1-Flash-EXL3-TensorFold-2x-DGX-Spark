@@ -847,21 +847,27 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_measured_rows_follow_their_evidence(self) -> None:
-        # Per row: no evidence -> "not yet measured" and no number; evidence -> the file exists and the row shows
-        # its numbers, which the file's SUMMARY contains.
+        # Verify all three raw measurements against evidence. Only TTFT belongs in this
+        # historical table because its runs do not use the published decode protocol.
         recipe = yaml.load(_read("recipe.yaml"), Loader=yaml.BaseLoader)
         readme = _read("README.md")
         block = readme.split("<!-- BEGIN generated measured", 1)[1].split("<!-- END generated measured -->", 1)[0]
+        self.assertIn("Decode speed is pending", block)
+        self.assertIn("| Phase | Concurrency | TTFT p50 |", block)
+        self.assertNotIn("Decode tok/s", block)
+        self.assertNotIn("Aggregate tok/s", block)
         rows = [l for l in block.splitlines() if l.startswith("| ") and not l.startswith("| Phase")]
         want = recipe["measured"]["decode"]["rows"]
         self.assertEqual(len(rows), len(want))
         for row, r in zip(rows, want):
             cells = [c.strip() for c in row.strip("|").split("|")]
             if r["evidence"] in ("", "null", "~"):
-                self.assertEqual(cells[2:], ["not yet measured on this pair", "–", "–"], row)
+                self.assertEqual(cells[2:], ["not yet measured on this pair"], row)
                 continue
             self.assertTrue((ROOT / r["evidence"]).is_file(), r["evidence"])
-            self.assertEqual(cells[2:], [r["decode"], r["aggregate"], f"{r['ttft_p50']} s"], row)
+            self.assertEqual(cells[0].split(" (note")[0], r["phase"], row)
+            self.assertEqual(cells[1], r["concurrency"], row)
+            self.assertEqual(cells[2:], [f"{r['ttft_p50']} s"], row)
             summary = json.loads(_read(r["evidence"]).split("SUMMARY ", 1)[1])
             cell = next(c for c in summary if c["phase"] == r["phase"] and str(c["concurrency"]) == r["concurrency"])
             self.assertEqual(f"{cell['median_decode_tok_s']:.1f}", r["decode"])
@@ -912,7 +918,7 @@ class RenderTests(unittest.TestCase):
         proc = self._render(self._row(decode="null", aggregate="null", ttft_p50="null", evidence="null", note=""),
                             check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("| prose | 1 | not yet measured on this pair | – | – |", proc.readme)
+        self.assertIn("| prose | 1 | not yet measured on this pair |", proc.readme)
 
     def test_a_missing_evidence_file_is_refused(self) -> None:
         proc = self._render(self._row(decode="99.9", aggregate="99.9", ttft_p50="0.1",
