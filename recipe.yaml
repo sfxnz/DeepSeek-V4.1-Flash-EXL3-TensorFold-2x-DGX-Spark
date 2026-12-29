@@ -144,7 +144,7 @@ readme:
     - Engine: "TensorFold `{TF_SHA}` (v0.6.6 + the deepseek_v41 CUDA family, its speed units, concurrent requests and the decode units P4, P2, P10, P1, P6b) from `{TF_REPO}`, built into `{IMAGE}` from `docker/Dockerfile`"
     - Model: "`{MODEL}` at `{SNAPSHOT_SHA}`, served from the HF cache `{HF_CACHE}` (read-only) on each node"
     - Snapshot check: "`config.json` sha256 `{CONFIG_SHA256}`, index sha256 `{INDEX_SHA256}`, {SHARDS} shards, {SHARD_BYTES} shard bytes, every shard's header ending at its size"
-    - Ranks: "`--tp {TP}`: rank 1 on `{WORKER_HOST}` first, then rank 0 (HTTP) on the head; rendezvous `{HEAD_IP}:{MASTER_PORT}`"
+    - Ranks: "`--tp {TP}`: rank 1 on the worker first, then rank 0 (HTTP) on the head; rendezvous `HEAD_IP:{MASTER_PORT}`"
     - "`--context`": "{CONTEXT}, the model's native window (tested through run.sh: needles at 130k, 258k, 524k and 1,039,528 prompt tokens, all found)"
     - Concurrency: "`--parallel {PARALLEL}`: up to {PARALLEL} requests decode together, each lane holding a whole `--context` window allocated at startup; more requests wait for a free lane. `--decode-share {DECODE_SHARE}`: a new prompt fills between the other lanes' decode rounds, which take {DECODE_SHARE} of each prompt span's time (passed only at `PARALLEL` 2 or more)"
     - Drafting: "`--mtp-drafts {MTP_DRAFTS} --mtp-confidence {MTP_CONFIDENCE}`, the engine's default policy: up to {MTP_DRAFTS} DSpark drafts a round, the chain stopping where the drafts' confidence product falls under {MTP_CONFIDENCE} (`MTP_CONFIDENCE` empty: {MTP_DRAFTS} drafts every round; 0 drafts: one token a round)"

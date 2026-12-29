@@ -11,14 +11,14 @@
 #   python3 kit/render.py --strict   also exit 1 when a measured row has no evidence yet
 #
 # recipe.yaml is the source of truth. Nothing outside these markers is touched:
-#   run.sh     # BEGIN generated from recipe.yaml — edit recipe.yaml and run kit/render.py
+#   run.sh     # BEGIN generated from recipe.yaml \u2014 edit recipe.yaml and run kit/render.py
 #              # END generated
-#   README.md  <!-- BEGIN generated defaults from recipe.yaml — edit recipe.yaml and run kit/render.py -->
+#   README.md  <!-- BEGIN generated defaults from recipe.yaml - edit recipe.yaml and run kit/render.py -->
 #              <!-- END generated defaults -->
-#              <!-- BEGIN generated measured from recipe.yaml — edit recipe.yaml and run kit/render.py -->
+#              <!-- BEGIN generated measured from recipe.yaml - edit recipe.yaml and run kit/render.py -->
 #              <!-- END generated measured -->
 #
-# The measured block is a `Conditions:` line, the decode table, and a numbered note for each row
+# The measured block is a `Conditions:` line, the latency table, and a numbered note for each row
 # that carries an optional `note`.
 #
 # Inside the run.sh block every NAME="${NAME:-value}" line takes its value from serve.env; blank and comment
@@ -32,14 +32,16 @@ from pathlib import Path
 
 import yaml
 
-RUN_BEGIN = "# BEGIN generated from recipe.yaml — edit recipe.yaml and run kit/render.py"
+RUN_BEGIN = "# BEGIN generated from recipe.yaml \u2014 edit recipe.yaml and run kit/render.py"
 RUN_END = "# END generated"
 DEFAULT_LINE = re.compile(r'^([A-Z][A-Z0-9_]*)="\$\{\1:-.*\}"$')
 PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
 DEFAULTS_HEADER = ["| Setting | Value |", "|---|---|"]
+# These historical rows lack verified prose, thinking and sampling metadata.
 MEASURED_HEADER = [
-    "| Phase | Concurrency | Decode tok/s (median per stream) | Aggregate tok/s | TTFT p50 |",
-    "|---|---|---:|---:|---:|",
+    "Decode speed is pending a verified prose run at `T=0.7-1.0` with thinking on.", "",
+    "| Phase | Concurrency | TTFT p50 |",
+    "|---|---|---:|",
 ]
 NO_EVIDENCE = ("", "null", "~")  # BaseLoader keeps `null` as the string "null"
 NOT_MEASURED = "not yet measured on this pair"
@@ -47,7 +49,7 @@ NOT_MEASURED = "not yet measured on this pair"
 
 def md_markers(name):
     return (
-        f"<!-- BEGIN generated {name} from recipe.yaml — edit recipe.yaml and run kit/render.py -->",
+        f"<!-- BEGIN generated {name} from recipe.yaml - edit recipe.yaml and run kit/render.py -->",
         f"<!-- END generated {name} -->",
     )
 
@@ -126,7 +128,7 @@ def render_readme(text, recipe, repo):
         if r.get("evidence", "") in NO_EVIDENCE:
             if any(r.get(k, "") not in NO_EVIDENCE for k in ("decode", "aggregate", "ttft_p50")):
                 sys.exit(f"render: measured.decode {phase} c={r['concurrency']} has a number but no evidence file")
-            rows.append(f"| {phase} | {r['concurrency']} | {NOT_MEASURED} | – | – |")
+            rows.append(f"| {phase} | {r['concurrency']} | {NOT_MEASURED} |")
             continue
         label = f"measured.decode {phase} c={r['concurrency']}"
         if not (repo / r["evidence"]).is_file():
@@ -136,7 +138,7 @@ def render_readme(text, recipe, repo):
         if r.get("note"):  # optional per-row caveat, rendered as a numbered note under the table
             notes.append(r["note"])
             phase = f"{phase} (note {len(notes)})"
-        rows.append(f"| {phase} | {r['concurrency']} | {r['decode']} | {r['aggregate']} | {r['ttft_p50']} s |")
+        rows.append(f"| {phase} | {r['concurrency']} | {r['ttft_p50']} s |")
     notes = [""] + [f"{i}. {n}" for i, n in enumerate(notes, 1)] if notes else []
     lines[start:stop] = [f"Conditions: {decode['conditions']}.", ""] + MEASURED_HEADER + rows + notes
     return "\n".join(lines)
